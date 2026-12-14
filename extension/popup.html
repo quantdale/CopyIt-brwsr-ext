@@ -1,42 +1,148 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="cream-pop">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>CopyIt</title>
+    <title>Prompt Deck — Pocket Prompt Studio</title>
     <link rel="stylesheet" href="./src/popup.css" />
   </head>
   <body>
     <div id="app" class="popup">
-      <header class="header">
-        <h1 class="title">CopyIt</h1>
-        <div class="header-actions">
-          <span id="vault-state" class="vault-state" aria-live="polite"></span>
-          <button id="lock-vault" class="btn btn-ghost hidden" type="button">Lock Vault</button>
+      <header class="hero-deck">
+        <div class="hero-stage">
+          <img
+            class="hero-art"
+            src="./assets/hero_prompt_deck.jpg"
+            alt="Prompt Deck pocket synthesizer illustration"
+          />
+          <div class="hero-scrim" aria-hidden="true"></div>
+          <div class="hero-topbar">
+            <div class="brand-cluster">
+              <span class="brand-chip">PROMPT DECK</span>
+              <span id="deck-mode-badge" class="mode-jewel mode-live" aria-live="polite">
+                <span class="mode-dot" aria-hidden="true"></span>
+                <span class="mode-label">Connecting…</span>
+              </span>
+            </div>
+            <div class="studio-toolbar">
+              <div id="theme-switcher" class="theme-dots" role="group" aria-label="Studio theme">
+                <button
+                  class="theme-dot"
+                  type="button"
+                  data-theme-id="cream-pop"
+                  title="Cream Pop"
+                  aria-label="Cream Pop theme"
+                ></button>
+                <button
+                  class="theme-dot"
+                  type="button"
+                  data-theme-id="midnight-arcade"
+                  title="Midnight Arcade"
+                  aria-label="Midnight Arcade theme"
+                ></button>
+                <button
+                  class="theme-dot"
+                  type="button"
+                  data-theme-id="citrus-mint"
+                  title="Citrus Mint"
+                  aria-label="Citrus Mint theme"
+                ></button>
+              </div>
+              <button
+                id="sound-toggle"
+                class="icon-pill"
+                type="button"
+                aria-label="Toggle synth sounds"
+                aria-pressed="true"
+                title="Synth sound on"
+              >
+                <span class="sound-icon" aria-hidden="true">♪</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="hero-bottom">
+            <div class="hero-copy">
+              <h1 class="title">Pocket Prompt Studio</h1>
+              <div class="vault-bar">
+                <span id="vault-state" class="vault-state" aria-live="polite"></span>
+                <button id="lock-vault" class="btn btn-lock hidden" type="button">Lock Vault</button>
+              </div>
+            </div>
+            <div class="mascot-dock">
+              <div id="mascot-bubble" class="mascot-bubble hidden" role="status" aria-live="polite">
+                Boop! Deck is tuned &amp; ready.
+              </div>
+              <button
+                id="mascot-btn"
+                class="mascot-btn"
+                type="button"
+                aria-label="Pet Clip the mascot"
+                title="Pet Clip!"
+              >
+                <img
+                  class="mascot-img"
+                  src="./assets/mascot_clip.jpg"
+                  alt="Clip the Prompt Deck mascot"
+                />
+              </button>
+            </div>
+          </div>
         </div>
       </header>
-      <div class="controls">
-        <input id="search" class="search" type="search" placeholder="Search prompts…" autocomplete="off" aria-label="Search prompts" />
+
+      <section class="controls" aria-label="Search and filter prompts">
+        <div class="search-shell">
+          <span class="search-icon" aria-hidden="true">⌕</span>
+          <input
+            id="search"
+            class="search"
+            type="search"
+            placeholder="Search collectible prompts…"
+            autocomplete="off"
+            aria-label="Search prompts"
+          />
+          <button id="search-clear" class="search-clear hidden" type="button" aria-label="Clear search">×</button>
+        </div>
+        <div id="category-pills" class="category-pills" role="group" aria-label="Category filter pills"></div>
         <label class="category-label" for="category-filter">Category</label>
-        <select id="category-filter" class="category-filter" aria-label="Category filter">
+        <select id="category-filter" class="category-filter sr-only" aria-label="Category filter">
           <option value="">All categories</option>
         </select>
-      </div>
+      </section>
+
       <div id="status" class="status" role="status" aria-live="polite"></div>
       <div id="list" class="list" role="list"></div>
-      <div id="overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="overlay-title" aria-describedby="overlay-message">
+
+      <div
+        id="overlay"
+        class="overlay hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="overlay-title"
+        aria-describedby="overlay-message"
+      >
         <div class="overlay-card">
+          <div class="overlay-jewel" aria-hidden="true">◆</div>
           <h2 id="overlay-title" class="overlay-title">Unlock vault</h2>
           <p id="overlay-message" class="overlay-message">Enter password to copy this protected prompt.</p>
-          <label class="field-label" for="vault-password">Password</label>
-          <input id="vault-password" class="field" type="password" autocomplete="off" aria-describedby="vault-error" />
+          <label class="field-label" for="vault-password">Master Passphrase</label>
+          <input
+            id="vault-password"
+            class="field"
+            type="password"
+            placeholder="••••••••"
+            autocomplete="off"
+            aria-describedby="vault-error"
+          />
           <p id="vault-error" class="field-error hidden" role="alert"></p>
           <div class="overlay-actions">
-            <button id="vault-cancel" class="btn" type="button">Cancel</button>
-            <button id="vault-unlock" class="btn btn-primary" type="button">Unlock</button>
+            <button id="vault-cancel" class="btn btn-clay-ghost" type="button">Cancel</button>
+            <button id="vault-unlock" class="btn btn-primary" type="button">Unlock Vault</button>
           </div>
         </div>
       </div>
+
       <div id="tooltip" class="tooltip hidden" role="tooltip"></div>
     </div>
     <script type="module" src="./src/popup.ts"></script>

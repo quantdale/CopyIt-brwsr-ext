@@ -5,12 +5,32 @@ import { Tooltip } from "./tooltip.js";
 import { writeText } from "./clipboard.js";
 import { clearChildren, createSnippetRow, el, setHidden, truncateUtf8 } from "./dom.js";
 import { showCopySuccess } from "./copy-feedback.js";
+import {
+  applyTheme,
+  CLIP_QUIPS,
+  filterDemoDeck,
+  getCategoryAccent,
+  getDemoCategories,
+  getDemoSnippetBody,
+  getSoundEnabled,
+  getStoredTheme,
+  isThemeId,
+  launchSparkBurst,
+  playDeckSound,
+  setSoundEnabled,
+  type ThemeId,
+} from "./rebootFx.js";
 
 const PAGE_SIZE = 100;
 const SEARCH_DEBOUNCE_MS = 120;
 
 const state: AppState = initialState();
 let generation = 0;
+let previewMode = false;
+let clipQuipIndex = 0;
+let mascotBubbleTimer: number | null = null;
+const livePreviewCache = new Map<number, string>();
+
 type PendingCopy = {
   id: number;
   button: HTMLButtonElement;
@@ -24,7 +44,9 @@ let tooltip: Tooltip;
 
 const els = {
   search: null as unknown as HTMLInputElement,
+  searchClear: null as HTMLButtonElement | null,
   category: null as unknown as HTMLSelectElement,
+  categoryPills: null as HTMLElement | null,
   list: null as unknown as HTMLElement,
   status: null as unknown as HTMLElement,
   vaultState: null as unknown as HTMLElement,
@@ -37,11 +59,119 @@ const els = {
   vaultCancel: null as unknown as HTMLButtonElement,
   vaultUnlock: null as unknown as HTMLButtonElement,
   tooltipEl: null as unknown as HTMLElement,
+  modeBadge: null as HTMLElement | null,
+  themeSwitcher: null as HTMLElement | null,
+  soundToggle: null as HTMLButtonElement | null,
+  mascotBtn: null as HTMLButtonElement | null,
+  mascotBubble: null as HTMLElement | null,
 };
 
 function setStatus(text: string, isError = false): void {
   els.status.textContent = text;
   els.status.classList.toggle("error", isError);
+}
+
+function updateModeBadge(): void {
+  if (!els.modeBadge) return;
+  const label = els.modeBadge.querySelector(".mode-label");
+  els.modeBadge.classList.toggle("mode-preview", previewMode);
+  els.modeBadge.classList.toggle("mode-live", !previewMode);
+  if (label) {
+    label.textContent = previewMode ? "Preview Deck" : "Live Vault";
+  } else {
+    els.modeBadge.textContent = previewMode ? "Preview Deck" : "Live Vault";
+  }
+  els.modeBadge.title = previewMode
+    ? "Native host offline — playing with the interactive Preview Deck"
+    : "Connected to your local CopyIt Live Vault";
+}
+
+function updateThemeButtons(activeTheme: ThemeId): void {
+  if (!els.themeSwitcher) return;
+  const buttons = els.themeSwitcher.querySelectorAll<HTMLButtonElement>(".theme-dot");
+  buttons.forEach((btn) => {
+    const isSelected = btn.dataset.themeId === activeTheme;
+    btn.classList.toggle("is-active", isSelected);
+    btn.setAttribute("aria-pressed", isSelected ? "true" : "false");
+  });
+}
+
+function updateSoundButton(enabled: boolean): void {
+  if (!els.soundToggle) return;
+  els.soundToggle.classList.toggle("is-muted", !enabled);
+  els.soundToggle.setAttribute("aria-pressed", enabled ? "true" : "false");
+  els.soundToggle.title = enabled ? "Synth sound on" : "Synth sound muted";
+  const icon = els.soundToggle.querySelector(".sound-icon");
+  if (icon) icon.textContent = enabled ? "♪" : "✕";
+}
+
+function triggerMascotBoop(): void {
+  if (!els.mascotBtn) return;
+  playDeckSound("pop");
+  launchSparkBurst(els.mascotBtn, "#FFB703");
+  els.mascotBtn.classList.remove("is-bouncing");
+  void els.mascotBtn.offsetWidth;
+  els.mascotBtn.classList.add("is-bouncing");
+
+  if (els.mascotBubble) {
+    const quip = CLIP_QUIPS[clipQuipIndex % CLIP_QUIPS.length];
+    clipQuipIndex += 1;
+    els.mascotBubble.textContent = quip;
+    setHidden(els.mascotBubble, false);
+    if (mascotBubbleTimer !== null) clearTimeout(mascotBubbleTimer);
+    mascotBubbleTimer = window.setTimeout(() => {
+      if (els.mascotBubble) setHidden(els.mascotBubble, true);
+      mascotBubbleTimer = null;
+    }, 2600);
+  }
+}
+
+function renderCategoryPills(cats: CategoryInfo[]): void {
+  if (!els.categoryPills) return;
+  clearChildren(els.categoryPills);
+
+  const allPill = el("button", "cat-pill", "All") as HTMLButtonElement;
+  allPill.type = "button";
+  const isAll = state.category === "";
+  allPill.classList.toggle("is-active", isAll);
+  allPill.setAttribute("aria-pressed", isAll ? "true" : "false");
+  allPill.addEventListener("click", () => {
+    if (state.category === "") return;
+    playDeckSound("pop");
+    state.category = "";
+    els.category.value = "";
+    renderCategoryPills(state.categories);
+    void loadSnippets(true);
+  });
+  els.categoryPills.appendChild(allPill);
+
+  for (const c of cats) {
+    const accent = getCategoryAccent(c.name);
+    const pill = el("button", "cat-pill") as HTMLButtonElement;
+    pill.type = "button";
+    const active = state.category === c.name;
+    pill.classList.toggle("is-active", active);
+    pill.setAttribute("aria-pressed", active ? "true" : "false");
+    pill.style.setProperty("--pill-accent", accent.color);
+    pill.style.setProperty("--pill-soft", accent.soft);
+
+    const glyph = el("span", "cat-pill-glyph", accent.glyph);
+    glyph.setAttribute("aria-hidden", "true");
+    const name = el("span", "cat-pill-name", c.name);
+    const count = el("span", "cat-pill-count", String(c.count));
+    pill.appendChild(glyph);
+    pill.appendChild(name);
+    pill.appendChild(count);
+
+    pill.addEventListener("click", () => {
+      playDeckSound("pop");
+      state.category = active ? "" : c.name;
+      els.category.value = state.category;
+      renderCategoryPills(state.categories);
+      void loadSnippets(true);
+    });
+    els.categoryPills.appendChild(pill);
+  }
 }
 
 function renderCategories(cats: CategoryInfo[]): void {
@@ -55,40 +185,122 @@ function renderCategories(cats: CategoryInfo[]): void {
     sel.appendChild(opt);
   }
   sel.value = current;
+  renderCategoryPills(cats);
+}
+
+function activatePreviewDeck(): void {
+  previewMode = true;
+  state.hostUnavailable = true;
+  state.error = null;
+  state.loading = false;
+  state.categories = getDemoCategories();
+  if (state.category && !state.categories.some((c) => c.name === state.category)) {
+    state.category = "";
+    els.category.value = "";
+  }
+  updateModeBadge();
+  updateVaultUI();
+  renderCategories(state.categories);
+  const filtered = filterDemoDeck(state.query, state.category);
+  state.items = filtered.map((it) => ({
+    id: it.id,
+    title: it.title,
+    description: it.description,
+    category: it.category,
+    protected: it.protected,
+  }));
+  state.total = filtered.length;
+  state.hasMore = false;
+  state.offset = filtered.length;
+  renderList();
+}
+
+function triggerCopiedRibbon(btn: HTMLButtonElement, category: string): void {
+  const accent = getCategoryAccent(category || "General");
+  playDeckSound("copy");
+  launchSparkBurst(btn, accent.color);
+  const card = btn.closest(".prompt-card");
+  if (card) {
+    card.classList.remove("just-copied");
+    void (card as HTMLElement).offsetWidth;
+    card.classList.add("just-copied");
+    window.setTimeout(() => card.classList.remove("just-copied"), 950);
+  }
 }
 
 function renderList(): void {
   clearChildren(els.list);
   tooltip.hideImmediately();
   if (state.items.length === 0) {
-    if (state.loading) setStatus("Loading…");
+    if (state.loading) setStatus("Tuning deck…");
     else if (state.error) setStatus(state.error, true);
-    else if (state.query || state.category) setStatus("No matches.");
-    else if (state.hostUnavailable) setStatus("CopyIt native host is not installed or registered. See docs/installation.md", true);
+    else if (state.query || state.category) setStatus("No cards match that filter.");
+    else if (state.hostUnavailable && !previewMode) setStatus("CopyIt native host is not installed or registered. See docs/installation.md", true);
     else setStatus(state.total === 0 ? "No prompts yet. Add some in the desktop app." : "");
     return;
   }
-  setStatus(`${state.total} prompt${state.total === 1 ? "" : "s"}${state.hasMore ? " — scroll for more" : ""}`);
-  for (const item of state.items) {
-    const row = createSnippetRow(item, (button) => {
-      void handleCopy(item.id, button);
-    });
+
+  const modeHint = previewMode ? " · Interactive Preview" : "";
+  setStatus(`${state.total} card${state.total === 1 ? "" : "s"}${state.hasMore ? " — scroll for more" : ""}${modeHint}`);
+
+  state.items.forEach((item, index) => {
+    const previewBody = previewMode
+      ? getDemoSnippetBody(item.id)
+      : (livePreviewCache.get(item.id) ?? null);
+
+    const row = createSnippetRow(
+      item,
+      (button) => {
+        void handleCopy(item.id, button);
+      },
+      {
+        index,
+        previewBody,
+        onPreviewToggle: (expanded, drawerTextEl) => {
+          if (!expanded) return;
+          playDeckSound("pop");
+          if (previewMode || item.protected || livePreviewCache.has(item.id)) return;
+          drawerTextEl.textContent = "Loading prompt preview…";
+          void client
+            .request("getSnippetBody", { id: item.id })
+            .then((res) => {
+              const body = String((res as { body?: string }).body ?? "");
+              if (body) {
+                livePreviewCache.set(item.id, body);
+                drawerTextEl.textContent = body;
+              } else {
+                drawerTextEl.textContent = item.description || "Empty prompt.";
+              }
+            })
+            .catch(() => {
+              drawerTextEl.textContent = item.description || "Click Copy to fetch this prompt.";
+            });
+        },
+      },
+    );
+
     const title = row.querySelector(".row-title");
     if (item.description) {
       tooltip.attach(row, item.description);
       if (title instanceof HTMLElement) tooltip.attach(title, item.description);
     }
     els.list.appendChild(row);
-  }
+  });
+
   if (state.hasMore) {
-    const more = el("button", "btn") as HTMLButtonElement;
-    more.textContent = "Load more";
+    const more = el("button", "btn btn-load-more") as HTMLButtonElement;
+    more.textContent = "Load more cards";
     more.addEventListener("click", () => loadMore());
     els.list.appendChild(more);
   }
 }
 
 async function refreshCategories(): Promise<void> {
+  if (previewMode) {
+    state.categories = getDemoCategories();
+    renderCategories(state.categories);
+    return;
+  }
   try {
     const res = (await client.request("listCategories")) as { categories: CategoryInfo[] };
     state.categories = res.categories ?? [];
@@ -99,6 +311,24 @@ async function refreshCategories(): Promise<void> {
 }
 
 async function loadSnippets(reset = true): Promise<void> {
+  if (previewMode) {
+    const filtered = filterDemoDeck(state.query, state.category);
+    state.items = filtered.map((it) => ({
+      id: it.id,
+      title: it.title,
+      description: it.description,
+      category: it.category,
+      protected: it.protected,
+    }));
+    state.total = filtered.length;
+    state.hasMore = false;
+    state.offset = filtered.length;
+    state.loading = false;
+    state.error = null;
+    renderList();
+    return;
+  }
+
   if (reset) {
     state.items = [];
     state.offset = 0;
@@ -132,13 +362,15 @@ async function loadSnippets(reset = true): Promise<void> {
     state.offset = (res.offset ?? state.offset) + items.length;
     state.loading = false;
     state.hostUnavailable = false;
+    previewMode = false;
+    updateModeBadge();
   } catch (e) {
     if (gen !== generation) return;
     const err = e as Error & { code?: string };
     state.loading = false;
     if (err.message?.includes("not installed") || err.code === "database_unavailable") {
-      state.hostUnavailable = true;
-      state.error = err.message;
+      activatePreviewDeck();
+      return;
     } else if (err.code === "unsupported_schema_version") {
       state.error = "Database schema is newer than this extension supports. Update the extension and desktop app.";
     } else if (err.code === "database_busy") {
@@ -152,19 +384,21 @@ async function loadSnippets(reset = true): Promise<void> {
 
 function loadMore(): void {
   if (!state.hasMore || state.loading) return;
-  loadSnippets(false);
+  void loadSnippets(false);
 }
 
 let searchTimer: number | null = null;
 function onSearchInput(): void {
   state.query = els.search.value;
+  if (els.searchClear) setHidden(els.searchClear, state.query.length === 0);
   if (searchTimer) clearTimeout(searchTimer);
-  searchTimer = window.setTimeout(() => loadSnippets(true), SEARCH_DEBOUNCE_MS);
+  searchTimer = window.setTimeout(() => void loadSnippets(true), SEARCH_DEBOUNCE_MS);
 }
 
 function onCategoryChange(): void {
   state.category = els.category.value;
-  loadSnippets(true);
+  renderCategoryPills(state.categories);
+  void loadSnippets(true);
 }
 
 function showOverlay(title: string, message: string, returnFocus?: HTMLElement): void {
@@ -180,7 +414,6 @@ function showOverlay(title: string, message: string, returnFocus?: HTMLElement):
 
 function hideOverlay(): void {
   setHidden(els.overlay, true);
-  // Clear password buffer
   els.vaultPassword.value = "";
   const returnFocus = overlayReturnFocus;
   overlayReturnFocus = null;
@@ -189,32 +422,35 @@ function hideOverlay(): void {
 
 async function handleCopy(id: number, btn: HTMLButtonElement): Promise<void> {
   if (pendingCopy !== null) return;
+  const item = state.items.find((it) => it.id === id);
   const operation: PendingCopy = {
     id,
     button: btn,
-    originalText: btn.textContent ?? "⧉",
+    originalText: btn.textContent ?? "Copy",
   };
   pendingCopy = operation;
   btn.disabled = true;
   try {
     let body: string;
-    try {
-      const res = (await client.request("getSnippetBody", { id })) as { body: string };
-      body = res.body ?? "";
-    } catch (e) {
-      const err = e as Error & { code?: string };
-      if (err.code === "vault_locked" || err.message?.includes("vault_locked")) {
-        showOverlay("Unlock vault", "Enter password to copy this protected prompt.", btn);
-        btn.disabled = false;
-        // Keep the explicit operation and button reference for the one retry
-        // after unlock. Do not rediscover it from user-visible label text.
-        return;
+    if (previewMode) {
+      body = getDemoSnippetBody(id) ?? item?.description ?? "";
+    } else {
+      try {
+        const res = (await client.request("getSnippetBody", { id })) as { body: string };
+        body = res.body ?? "";
+      } catch (e) {
+        const err = e as Error & { code?: string };
+        if (err.code === "vault_locked" || err.message?.includes("vault_locked")) {
+          showOverlay("Unlock vault", "Enter password to copy this protected prompt.", btn);
+          btn.disabled = false;
+          return;
+        }
+        throw e;
       }
-      throw e;
     }
     await writeText(body);
-    // Drop body ref quickly
     body = "";
+    triggerCopiedRibbon(btn, item?.category ?? "General");
     showCopySuccess(btn, operation.originalText, () => {
       if (pendingCopy !== operation) return;
       pendingCopy = null;
@@ -231,11 +467,11 @@ async function finishUnlock(): Promise<void> {
   els.vaultPassword.value = "";
   state.vaultState = "unlocked";
   updateVaultUI();
+  playDeckSound("unlock");
   const pending = pendingCopy;
   pendingCopy = null;
   hideOverlay();
   if (pending) {
-    // Retry the original operation exactly once using its captured button.
     await handleCopy(pending.id, pending.button);
   }
 }
@@ -281,14 +517,21 @@ async function handleUnlock(): Promise<void> {
 
 function updateVaultUI(): void {
   const s = state.vaultState;
-  if (s === "unlocked") {
+  els.vaultState.classList.remove("is-unlocked", "is-locked", "is-preview");
+  if (previewMode) {
+    els.vaultState.textContent = "Demo deck active";
+    els.vaultState.classList.add("is-preview");
+    els.lockBtn.classList.add("hidden");
+  } else if (s === "unlocked") {
     els.vaultState.textContent = "Vault unlocked";
+    els.vaultState.classList.add("is-unlocked");
     els.lockBtn.classList.remove("hidden");
   } else if (s === "locked") {
     els.vaultState.textContent = "Vault locked";
+    els.vaultState.classList.add("is-locked");
     els.lockBtn.classList.add("hidden");
   } else {
-    els.vaultState.textContent = "";
+    els.vaultState.textContent = "Vault ready";
     els.lockBtn.classList.add("hidden");
   }
 }
@@ -299,10 +542,9 @@ async function handleLock(): Promise<void> {
   try {
     await client.request("lockVault");
     state.vaultState = "locked";
+    playDeckSound("pop");
     updateVaultUI();
   } catch {
-    // Keep the optimistic state unchanged and tell the user the host did not
-    // confirm the lock.
     setStatus("Could not lock the vault. Try again.", true);
   } finally {
     els.lockBtn.disabled = false;
@@ -311,7 +553,9 @@ async function handleLock(): Promise<void> {
 
 async function init(): Promise<void> {
   els.search = document.getElementById("search") as HTMLInputElement;
+  els.searchClear = document.getElementById("search-clear") as HTMLButtonElement | null;
   els.category = document.getElementById("category-filter") as HTMLSelectElement;
+  els.categoryPills = document.getElementById("category-pills");
   els.list = document.getElementById("list") as HTMLElement;
   els.status = document.getElementById("status") as HTMLElement;
   els.vaultState = document.getElementById("vault-state") as HTMLElement;
@@ -324,23 +568,71 @@ async function init(): Promise<void> {
   els.vaultCancel = document.getElementById("vault-cancel") as HTMLButtonElement;
   els.vaultUnlock = document.getElementById("vault-unlock") as HTMLButtonElement;
   els.tooltipEl = document.getElementById("tooltip") as HTMLElement;
+  els.modeBadge = document.getElementById("deck-mode-badge");
+  els.themeSwitcher = document.getElementById("theme-switcher");
+  els.soundToggle = document.getElementById("sound-toggle") as HTMLButtonElement | null;
+  els.mascotBtn = document.getElementById("mascot-btn") as HTMLButtonElement | null;
+  els.mascotBubble = document.getElementById("mascot-bubble");
+
+  const initialTheme = applyTheme(getStoredTheme());
+  updateThemeButtons(initialTheme);
+  updateSoundButton(getSoundEnabled());
+
+  if (els.themeSwitcher) {
+    els.themeSwitcher.addEventListener("click", (e) => {
+      const target = (e.target as HTMLElement).closest<HTMLButtonElement>(".theme-dot");
+      if (!target) return;
+      const nextTheme = target.dataset.themeId ?? null;
+      if (!isThemeId(nextTheme)) return;
+      applyTheme(nextTheme);
+      updateThemeButtons(nextTheme);
+      playDeckSound("theme");
+      launchSparkBurst(target);
+    });
+  }
+
+  if (els.soundToggle) {
+    els.soundToggle.addEventListener("click", () => {
+      const next = setSoundEnabled(!getSoundEnabled());
+      updateSoundButton(next);
+      if (next) playDeckSound("pop");
+    });
+  }
+
+  if (els.mascotBtn) {
+    els.mascotBtn.addEventListener("click", triggerMascotBoop);
+  }
+
+  if (els.searchClear) {
+    els.searchClear.addEventListener("click", () => {
+      els.search.value = "";
+      state.query = "";
+      if (els.searchClear) setHidden(els.searchClear, true);
+      playDeckSound("pop");
+      void loadSnippets(true);
+      els.search.focus();
+    });
+  }
 
   tooltip = new Tooltip(els.tooltipEl);
   client = new NativeClient();
-  client.onDisconnect((msg) => {
-    state.hostUnavailable = true;
-    state.error = msg || "Native host disconnected";
+  client.onDisconnect(() => {
     if (state.vaultState === "unlocked") {
       state.vaultState = "locked";
-      updateVaultUI();
     }
-    renderList();
+    activatePreviewDeck();
   });
+
   window.addEventListener("pagehide", () => {
     if (searchTimer !== null) {
       clearTimeout(searchTimer);
       searchTimer = null;
     }
+    if (mascotBubbleTimer !== null) {
+      clearTimeout(mascotBubbleTimer);
+      mascotBubbleTimer = null;
+    }
+    livePreviewCache.clear();
     pendingCopy = null;
     els.vaultPassword.value = "";
     tooltip.destroy();
@@ -349,14 +641,14 @@ async function init(): Promise<void> {
 
   els.search.addEventListener("input", onSearchInput);
   els.category.addEventListener("change", onCategoryChange);
-  els.lockBtn.addEventListener("click", handleLock);
+  els.lockBtn.addEventListener("click", () => void handleLock());
   els.vaultCancel.addEventListener("click", () => {
     hideOverlay();
     pendingCopy = null;
   });
-  els.vaultUnlock.addEventListener("click", handleUnlock);
+  els.vaultUnlock.addEventListener("click", () => void handleUnlock());
   els.vaultPassword.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") handleUnlock();
+    if (e.key === "Enter") void handleUnlock();
   });
   els.overlay.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
@@ -388,33 +680,32 @@ async function init(): Promise<void> {
     if (els.list.scrollTop + els.list.clientHeight >= els.list.scrollHeight - 80) loadMore();
   });
 
-  // Autofocus search if possible
   try {
     els.search.focus();
   } catch {
-    // Focus is a convenience; some runtime contexts deny it, which is fine.
+    // Focus is optional in restricted popup contexts.
   }
 
-  // Initial hello + load
+  // Initial hello + load (gracefully falls back to interactive Preview Deck when native host is absent)
   try {
     const hello = (await client.request("hello")) as { vaultState?: string; hostVersion?: string; dbReady?: boolean };
+    previewMode = false;
+    state.hostUnavailable = false;
     state.vaultState = (hello.vaultState as typeof state.vaultState) ?? "not_configured";
     state.hostVersion = hello.hostVersion ?? null;
     if (hello.dbReady === false) state.error = "Database not ready — migration required. Restart the desktop app.";
+    updateModeBadge();
     updateVaultUI();
-  } catch (e) {
-    const err = e as Error;
-    state.hostUnavailable = true;
-    state.error = err.message || "Native host unavailable";
-    renderList();
+  } catch {
+    activatePreviewDeck();
     return;
   }
   await refreshCategories();
   await loadSnippets(true);
 }
 
-if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
-else init();
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => void init());
+else void init();
 
 // Export for tests
 export { handleCopy, handleLock, handleUnlock, loadSnippets, setStatus };
